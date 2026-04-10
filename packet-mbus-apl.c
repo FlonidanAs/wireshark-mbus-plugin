@@ -17,6 +17,7 @@
 #include <epan/proto_data.h>
 #include <wsutil/time_util.h>
 #include "packet-mbus-common.h"
+#include "math.h"
 
 #define PROTO_DATA_KEY_MBUS_PACKET_INFO 0
 
