@@ -13,6 +13,9 @@
 #include <epan/packet.h>
 #include <epan/prefs.h>
 #include <epan/unit_strings.h>
+#include <epan/asn1.h>
+#include <epan/expert.h>
+#include <epan/dissectors/packet-x509af.h>
 #include <stdint.h>
 
 #define dsmr6_protocol_id_names_VALUE_STRING_LIST(XXX) \
@@ -52,7 +55,9 @@ static value_string_ext dsmr6_protocol_id_names_ext = VALUE_STRING_EXT_INIT(dsmr
     XXX(DSMR6_MESSAGE_CODE_PUSH_TEST_MODE,                        110, "Push Test Mode") \
     XXX(DSMR6_MESSAGE_CODE_GENERATE_CSR,                          120, "Generate CSR") \
     XXX(DSMR6_MESSAGE_CODE_READ_CSR,                              121, "Read CSR") \
-    XXX(DSMR6_MESSAGE_CODE_READ_CSR_RESPONSE,                     122, "Read CSR Response")
+    XXX(DSMR6_MESSAGE_CODE_READ_CSR_RESPONSE,                     122, "Read CSR Response") \
+    XXX(DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE,                     132, "Write Certificate") \
+    XXX(DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE_RESPONSE,            133, "Write Certificate Response")
 
 VALUE_STRING_ENUM(dsmr6_message_codes);
 VALUE_STRING_ARRAY(dsmr6_message_codes);
@@ -200,6 +205,12 @@ static int hf_dsmr6_push_test_mode_measurement_status;
 static int hf_dsmr6_generate_csr_certificate_type;
 static int hf_dsmr6_read_csr_certificate_type;
 static int hf_dsmr6_read_csr_response_csr;
+static int hf_dsmr6_write_certificate_certificate_type;
+static int hf_dsmr6_write_certificate_chain_length;
+static int hf_dsmr6_write_certificate_certificate_length;
+static int hf_dsmr6_write_certificate_certificate;
+
+static expert_field ei_dsmr6_write_certificate_chain_length_mismatch;
 
 static int ett_dsmr6;
 static int ett_dsmr6_header;
@@ -209,6 +220,7 @@ static int ett_dsmr6_read_attributes_response_entries;
 static int ett_dsmr6_write_attributes_entries;
 static int ett_dsmr6_write_attributes_response_entries;
 static int ett_dsmr6_csr;
+static int ett_dsmr6_certificate_entry;
 
 static const unit_name_string dsmr6_units_liter = { "L", NULL };
 static const unit_name_string dsmr6_units_milliliter = { "mL", NULL };
@@ -553,6 +565,49 @@ static void dissect_read_csr_response(tvbuff_t *tvb, packet_info *pinfo, proto_t
     *offset += csr_length;
 }
 
+static void dissect_write_certificate(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, int *offset, uint16_t message_length)
+{
+    int message_end = *offset + message_length;
+    uint32_t chain_length;
+
+    proto_tree_add_item(tree, hf_dsmr6_write_certificate_certificate_type, tvb, *offset, 1, ENC_NA);
+    *offset += 1;
+    proto_item *chain_length_item = proto_tree_add_item_ret_uint(tree, hf_dsmr6_write_certificate_chain_length, tvb,
+                                                                 *offset, 2, ENC_LITTLE_ENDIAN, &chain_length);
+    *offset += 2;
+
+    int chain_end = *offset + (int)chain_length;
+    for (int i = 1; *offset < chain_end; i++) {
+        uint16_t certificate_length = tvb_get_letohs(tvb, *offset);
+        proto_tree *entry_tree = proto_tree_add_subtree_format(tree, tvb, *offset, 2 + certificate_length,
+                                                               ett_dsmr6_certificate_entry, NULL, "Certificate %u", i);
+        proto_item *length_item = proto_tree_add_item(entry_tree, hf_dsmr6_write_certificate_certificate_length, tvb,
+                                                      *offset, 2, ENC_LITTLE_ENDIAN);
+        *offset += 2;
+
+        if (*offset + certificate_length > chain_end) {
+            expert_add_info_format(pinfo, length_item, &ei_dsmr6_write_certificate_chain_length_mismatch,
+                                   "Certificate extends %d bytes beyond the certificate chain length",
+                                   *offset + certificate_length - chain_end);
+        }
+
+        if (certificate_length > 0) {
+            tvbuff_t *certificate_tvb = tvb_new_subset_length(tvb, *offset, certificate_length);
+            asn1_ctx_t asn1_ctx;
+            asn1_ctx_init(&asn1_ctx, ASN1_ENC_BER, true, pinfo);
+            dissect_x509af_Certificate(false, certificate_tvb, 0, &asn1_ctx, entry_tree,
+                                       hf_dsmr6_write_certificate_certificate);
+        }
+        *offset += certificate_length;
+    }
+
+    if (*offset != message_end) {
+        expert_add_info_format(pinfo, chain_length_item, &ei_dsmr6_write_certificate_chain_length_mismatch,
+                               "Certificate chain covers %d of %u payload bytes",
+                               *offset - (message_end - message_length), message_length);
+    }
+}
+
 static bool check_dsmr6_command(tvbuff_t *tvb)
 {
     int offset = 0;
@@ -657,6 +712,9 @@ dissect_dsmr6(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data _U
                 break;
             case DSMR6_MESSAGE_CODE_READ_CSR_RESPONSE:
                 dissect_read_csr_response(tvb, pinfo, payload_tree, &offset, message_length);
+                break;
+            case DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE:
+                dissect_write_certificate(tvb, pinfo, payload_tree, &offset, message_length);
                 break;
             default:
                 break;
@@ -883,6 +941,24 @@ proto_register_dsmr6(void)
         { &hf_dsmr6_read_csr_response_csr,
             { "Certificate Signing Request", "dsmr6.read_csr_response.csr", FT_BYTES, BASE_NONE, NULL,
               0x00, NULL, HFILL } },
+        { &hf_dsmr6_write_certificate_certificate_type,
+            { "Certificate Type", "dsmr6.write_certificate.certificate_type", FT_UINT8, BASE_DEC, VALS(dsmr6_certificate_types),
+              0x00, NULL, HFILL } },
+        { &hf_dsmr6_write_certificate_chain_length,
+            { "Certificate Chain Length", "dsmr6.write_certificate.chain_length", FT_UINT16, BASE_DEC, NULL,
+              0x00, NULL, HFILL } },
+        { &hf_dsmr6_write_certificate_certificate_length,
+            { "Certificate Length", "dsmr6.write_certificate.certificate_length", FT_UINT16, BASE_DEC, NULL,
+              0x00, NULL, HFILL } },
+        { &hf_dsmr6_write_certificate_certificate,
+            { "Certificate", "dsmr6.write_certificate.certificate", FT_BYTES, BASE_NONE, NULL,
+              0x00, NULL, HFILL } },
+    };
+
+    static ei_register_info ei[] = {
+        { &ei_dsmr6_write_certificate_chain_length_mismatch,
+            { "dsmr6.write_certificate.chain_length_mismatch", PI_PROTOCOL, PI_WARN,
+              "Certificate entries do not match the certificate chain length", EXPFILL } },
     };
 
     /* MBus subtrees */
@@ -895,11 +971,13 @@ proto_register_dsmr6(void)
         &ett_dsmr6_write_attributes_entries,
         &ett_dsmr6_write_attributes_response_entries,
         &ett_dsmr6_csr,
+        &ett_dsmr6_certificate_entry,
     };
 
     proto_dsmr6 = proto_register_protocol("DSMR6", "DSMR6", "dsmr6");
     proto_register_field_array(proto_dsmr6, hf, array_length(hf));
     proto_register_subtree_array(ett, array_length(ett));
+    expert_register_field_array(expert_register_protocol(proto_dsmr6), ei, array_length(ei));
 
     /* Register dissector */
     dsmr6_handle = register_dissector("dsmr6", dissect_dsmr6, proto_dsmr6);
