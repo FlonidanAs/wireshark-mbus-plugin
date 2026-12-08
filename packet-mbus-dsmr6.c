@@ -71,7 +71,9 @@ static value_string_ext dsmr6_message_codes_ext = VALUE_STRING_EXT_INIT(dsmr6_me
     XXX(DSMR6_STATUS_READ_ONLY,             4, "Read Only") \
     XXX(DSMR6_STATUS_WRITE_ONLY,            5, "Write Only") \
     XXX(DSMR6_STATUS_INVALID_DATA_TYPE,     6, "Invalid Data Type") \
-    XXX(DSMR6_STATUS_UNSUPPORTED_COMMAND,   7, "Unsupported Command")
+    XXX(DSMR6_STATUS_UNSUPPORTED_COMMAND,   7, "Unsupported Command") \
+    XXX(DSMR6_STATUS_MALFORMED_COMMAND,     8, "Malformed Command") \
+    XXX(DSMR6_STATUS_LARGE_TIME_ADJUST,     9, "Large Time Adjust")
 
 VALUE_STRING_ENUM(dsmr6_status_names);
 VALUE_STRING_ARRAY(dsmr6_status_names);
