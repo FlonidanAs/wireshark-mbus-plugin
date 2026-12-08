@@ -57,7 +57,8 @@ static value_string_ext dsmr6_protocol_id_names_ext = VALUE_STRING_EXT_INIT(dsmr
     XXX(DSMR6_MESSAGE_CODE_READ_CSR,                              121, "Read CSR") \
     XXX(DSMR6_MESSAGE_CODE_READ_CSR_RESPONSE,                     122, "Read CSR Response") \
     XXX(DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE,                     132, "Write Certificate") \
-    XXX(DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE_RESPONSE,            133, "Write Certificate Response")
+    XXX(DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE_RESPONSE,            133, "Write Certificate Response") \
+    XXX(DSMR6_MESSAGE_CODE_SET_TIME,                              150, "Set Time")
 
 VALUE_STRING_ENUM(dsmr6_message_codes);
 VALUE_STRING_ARRAY(dsmr6_message_codes);
@@ -211,6 +212,7 @@ static int hf_dsmr6_write_certificate_certificate_type;
 static int hf_dsmr6_write_certificate_chain_length;
 static int hf_dsmr6_write_certificate_certificate_length;
 static int hf_dsmr6_write_certificate_certificate;
+static int hf_dsmr6_set_time_time;
 
 static expert_field ei_dsmr6_write_certificate_chain_length_mismatch;
 
@@ -610,6 +612,12 @@ static void dissect_write_certificate(tvbuff_t *tvb, packet_info *pinfo, proto_t
     }
 }
 
+static void dissect_set_time(tvbuff_t *tvb, packet_info *pinfo _U_, proto_tree *tree, int *offset)
+{
+    proto_tree_add_item(tree, hf_dsmr6_set_time_time, tvb, *offset, 4, ENC_TIME_ZBEE_ZCL | ENC_LITTLE_ENDIAN);
+    *offset += 4;
+}
+
 static bool check_dsmr6_command(tvbuff_t *tvb)
 {
     int offset = 0;
@@ -717,6 +725,9 @@ dissect_dsmr6(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data _U
                 break;
             case DSMR6_MESSAGE_CODE_WRITE_CERTIFICATE:
                 dissect_write_certificate(tvb, pinfo, payload_tree, &offset, message_length);
+                break;
+            case DSMR6_MESSAGE_CODE_SET_TIME:
+                dissect_set_time(tvb, pinfo, payload_tree, &offset);
                 break;
             default:
                 break;
@@ -954,6 +965,9 @@ proto_register_dsmr6(void)
               0x00, NULL, HFILL } },
         { &hf_dsmr6_write_certificate_certificate,
             { "Certificate", "dsmr6.write_certificate.certificate", FT_BYTES, BASE_NONE, NULL,
+              0x00, NULL, HFILL } },
+        { &hf_dsmr6_set_time_time,
+            { "Time Value", "dsmr6.set_time.time", FT_ABSOLUTE_TIME, ABSOLUTE_TIME_UTC, NULL,
               0x00, NULL, HFILL } },
     };
 
