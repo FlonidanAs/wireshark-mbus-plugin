@@ -228,17 +228,21 @@ void mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mb
         set_address(&other_addr, AT_STRINGZ, 2, "O");
     }
 
-    conversation_set_conv_addr_port_endpoints(pinfo, &meter_addr, &other_addr, CONVERSATION_NONE, 0, 0);
-
-    // The DTLS dissector determines the packet direction by comparing pinfo->src
-    // with the server address it recorded from pinfo->dst of the ClientHello.
+    // The DTLS dissector determines the packet direction by comparing the source
+    // with the server address it recorded from the destination of the ClientHello.
     // The dissected wM-Bus addresses are not symmetric (e.g. "M:<meter>" -> "O" but
-    // "O:<other>" -> "M:<meter>"), so use the conversation endpoints instead.
-    // The caller is responsible for saving and restoring pinfo->src and pinfo->dst.
+    // "O:<other>" -> "M:<meter>"), so use the conversation endpoints instead, ordered
+    // by the direction of this packet (source first). Conversation lookup ignores the
+    // order, so both directions still map onto the same conversation.
+    // Wireshark >= 5.0 takes source/destination from the conversation endpoints when
+    // they are set (PINFO_SRC/PINFO_DST), older versions use pinfo->src/pinfo->dst,
+    // so set both. The caller is responsible for saving and restoring pinfo->src and pinfo->dst.
     if (mbus_is_msg_from_meter(mbus_info->cfield)) {
+        conversation_set_conv_addr_port_endpoints(pinfo, &meter_addr, &other_addr, CONVERSATION_NONE, 0, 0);
         copy_address_shallow(&pinfo->src, &meter_addr);
         copy_address_shallow(&pinfo->dst, &other_addr);
     } else {
+        conversation_set_conv_addr_port_endpoints(pinfo, &other_addr, &meter_addr, CONVERSATION_NONE, 0, 0);
         copy_address_shallow(&pinfo->src, &other_addr);
         copy_address_shallow(&pinfo->dst, &meter_addr);
     }
