@@ -314,6 +314,43 @@ class TestDtlsTwoSessionsSameMeter(DecryptionTestCase):
         self.assertEqual(self.env.frames(self.capture, 'frame.protocols contains "pkcs10"', keylog=DTLS_KEYLOG), [139])
 
 
+ALL_CAPTURES = [CAP_MODE9, CAP_DTLS_WIRED, CAP_DTLS_WMBUS, CAP_DTLS_TWO_SESSIONS]
+
+# wmbus_module.header.status value for a frame received with an invalid CRC.
+WMBUS_STATUS_INVALID_CRC = 5
+
+
+class TestDissectionSanity(DecryptionTestCase):
+    """Every capture, fully decrypted, must dissect without dissector bugs, and a
+    frame may only be malformed if the radio module received it with a bad CRC."""
+
+    def setUp(self):
+        self.env.set_mbus_keys([(MODE9_KEY, MODE9_KEY_LABEL)])
+
+    def test_no_dissector_bugs(self):
+        for capture in ALL_CAPTURES:
+            with self.subTest(capture=os.path.basename(capture)):
+                rows = self.env.run(capture, ["frame.number", "_ws.col.info"],
+                                    '_ws.col.info contains "Dissector bug" or '
+                                    '_ws.expert.message contains "failed assertion"', keylog=DTLS_KEYLOG)
+                self.assertEqual(rows, [])
+
+    def test_no_malformed_frames_with_valid_crc(self):
+        for capture in ALL_CAPTURES:
+            with self.subTest(capture=os.path.basename(capture)):
+                rows = self.env.run(capture, ["frame.number", "_ws.col.info"],
+                                    "_ws.malformed and !(wmbus_module.header.status == %d)"
+                                    % WMBUS_STATUS_INVALID_CRC, keylog=DTLS_KEYLOG)
+                self.assertEqual(rows, [])
+
+    def test_dlms_ci_field_reaches_dlms_dissector(self):
+        # Frame 64 has a CI field in the DLMS range (0x00-0x1F). This requires the
+        # DLMS dissector to be registered by the plugin.
+        rows = self.env.run(CAP_DTLS_TWO_SESSIONS, ["frame.protocols"], "frame.number == 64")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("mbus_tpl:mbus_dlms", rows[0][0])
+
+
 def main():
     global PLUGIN_PATH, TSHARK
     parser = argparse.ArgumentParser(description=__doc__)
