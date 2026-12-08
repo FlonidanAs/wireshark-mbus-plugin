@@ -209,7 +209,7 @@ const mbus_address_t* mbus_get_meter_identity(const mbus_packet_info_t* mbus_inf
     return NULL;
 }
 
-void mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mbus_info)
+bool mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mbus_info)
 {
     address meter_addr, other_addr;
 
@@ -219,7 +219,7 @@ void mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mb
         // is known from dissection.
         const mbus_address_t *meter = mbus_get_meter_identity(mbus_info);
         if (meter == NULL) {
-            return;  // e.g. TlsToDeviceShortHeader: no meter identity in the frame
+            return false;  // e.g. TlsToDeviceShortHeader: no meter identity in the frame
         }
         char meter_str[ITEM_LABEL_LENGTH];
         create_address_string(meter, meter_str, sizeof(meter_str));   // unprefixed
@@ -251,4 +251,5 @@ void mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mb
         copy_address_shallow(&pinfo->src, &other_addr);
         copy_address_shallow(&pinfo->dst, &meter_addr);
     }
+    return true;
 }

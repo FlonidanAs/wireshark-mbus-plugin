@@ -154,6 +154,8 @@ void mbus_get_dst_address_from_info(const mbus_packet_info_t* packet_info, char*
  * doesn't identify the meter (e.g. to-meter with no ELL3/long header). */
 const mbus_address_t* mbus_get_meter_identity(const mbus_packet_info_t* mbus_info);
 
-void mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mbus_info);
+/* Sets the conversation endpoints used by the DTLS dissector. Returns false if
+ * the frame doesn't identify the meter and no endpoints were set. */
+bool mbus_set_dtls_conversation(packet_info *pinfo, const mbus_packet_info_t *mbus_info);
 
 #endif /* PACKET_MBUS_COMMON_H */

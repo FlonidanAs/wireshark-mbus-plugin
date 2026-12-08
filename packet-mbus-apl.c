@@ -15,6 +15,7 @@
 #include <epan/tfs.h>
 #include <epan/prefs.h>
 #include <epan/proto_data.h>
+#include <epan/conversation.h>
 #include <wsutil/time_util.h>
 #include "packet-mbus-common.h"
 #include "math.h"
@@ -1182,6 +1183,77 @@ static void add_ci_field_proto_data(packet_info *pinfo, mbus_packet_info_t* data
     p_set_proto_data(pinfo->pool, pinfo, proto_mbus_apl, PROTO_DATA_KEY_MBUS_PACKET_INFO, data_ptr);
 }
 
+#define DTLS_RECORD_HEADER_LENGTH       13
+#define DTLS_HANDSHAKE_HEADER_LENGTH    12
+#define DTLS_CONTENT_TYPE_HANDSHAKE     22
+#define DTLS_HANDSHAKE_CLIENT_HELLO     1
+#define DTLS_RANDOM_LENGTH              32
+
+typedef struct {
+    uint8_t client_random[DTLS_RANDOM_LENGTH];
+} mbus_dtls_conversation_data_t;
+
+/* Returns true and copies the client random if the DTLS datagram starts with an
+ * epoch 0 ClientHello whose first fragment contains the random. */
+static bool get_dtls_client_hello_random(tvbuff_t *tvb, uint8_t *random)
+{
+    // Record header:    type(1) version(2) epoch(2) sequence_number(6) length(2)
+    // Handshake header: msg_type(1) length(3) message_seq(2) fragment_offset(3) fragment_length(3)
+    // ClientHello:      client_version(2) random(32) ...
+    const int handshake_offset = DTLS_RECORD_HEADER_LENGTH;
+    const int random_offset = DTLS_RECORD_HEADER_LENGTH + DTLS_HANDSHAKE_HEADER_LENGTH + 2;
+
+    if (tvb_captured_length(tvb) < (unsigned)(random_offset + DTLS_RANDOM_LENGTH)) {
+        return false;
+    }
+    if (tvb_get_uint8(tvb, 0) != DTLS_CONTENT_TYPE_HANDSHAKE ||
+        tvb_get_ntohs(tvb, 3) != 0 ||
+        tvb_get_uint8(tvb, handshake_offset) != DTLS_HANDSHAKE_CLIENT_HELLO ||
+        tvb_get_ntoh24(tvb, handshake_offset + 6) != 0 ||
+        tvb_get_ntoh24(tvb, handshake_offset + 9) < 2 + DTLS_RANDOM_LENGTH) {
+        return false;
+    }
+    tvb_memcpy(tvb, random, random_offset, DTLS_RANDOM_LENGTH);
+    return true;
+}
+
+/* All DTLS sessions with a meter share the same conversation endpoints. The DTLS
+ * dissector keeps its session state per conversation and treats the epoch 0
+ * handshake of a new session after an established one as a retransmission, so a
+ * second session in a capture is never decrypted. Start a new conversation from
+ * a ClientHello with a new client random (a ClientHello with the same random, e.g.
+ * after a HelloVerifyRequest, belongs to the same handshake). Conversation lookup
+ * picks the most recent conversation that started at or before a frame, so this
+ * only needs to be done on the first pass.
+ * Must be called after mbus_set_dtls_conversation(). */
+static void mbus_dtls_track_session(tvbuff_t *tvb, packet_info *pinfo)
+{
+    uint8_t random[DTLS_RANDOM_LENGTH];
+    if (PINFO_FD_VISITED(pinfo) || !get_dtls_client_hello_random(tvb, random)) {
+        return;
+    }
+
+    conversation_t *conversation = find_conversation_pinfo(pinfo, 0);
+    if (conversation != NULL) {
+        mbus_dtls_conversation_data_t *conversation_data =
+            (mbus_dtls_conversation_data_t *)conversation_get_proto_data(conversation, proto_mbus_apl);
+        if (conversation_data != NULL &&
+            memcmp(conversation_data->client_random, random, DTLS_RANDOM_LENGTH) == 0) {
+            return;
+        }
+        if (conversation_data != NULL) {
+            conversation = NULL;
+        }
+    }
+    if (conversation == NULL) {
+        conversation = conversation_new(pinfo->num, &pinfo->src, &pinfo->dst, CONVERSATION_NONE, 0, 0, 0);
+    }
+
+    mbus_dtls_conversation_data_t *conversation_data = wmem_new(wmem_file_scope(), mbus_dtls_conversation_data_t);
+    memcpy(conversation_data->client_random, random, DTLS_RANDOM_LENGTH);
+    conversation_add_proto_data(conversation, proto_mbus_apl, conversation_data);
+}
+
 static int dissect_mbus_apl(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, void *data _U_)
 {
     mbus_packet_info_t* apl_data = data;
@@ -1193,7 +1265,9 @@ static int dissect_mbus_apl(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree,
             address saved_src, saved_dst;
             copy_address_shallow(&saved_src, &pinfo->src);
             copy_address_shallow(&saved_dst, &pinfo->dst);
-            mbus_set_dtls_conversation(pinfo, apl_data);
+            if (mbus_set_dtls_conversation(pinfo, apl_data)) {
+                mbus_dtls_track_session(tvb, pinfo);
+            }
             call_dissector(dtls_handle, tvb, pinfo, proto_tree_get_root(tree));
             copy_address_shallow(&pinfo->src, &saved_src);
             copy_address_shallow(&pinfo->dst, &saved_dst);
