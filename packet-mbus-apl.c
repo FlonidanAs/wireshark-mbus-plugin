@@ -185,6 +185,9 @@ static int hf_mbus_time_sync_date_time;
 static int hf_mbus_compact_frame_format_signature;
 static int hf_mbus_compact_frame_full_frame_crc;
 static int hf_mbus_compact_frame_data;
+static int hf_mbus_tls_channel_request_content_type;
+static int hf_mbus_tls_channel_request_version;
+static int hf_mbus_tls_channel_request_length;
 static int hf_mbus_ita_segment_length;
 static int hf_mbus_ita_segment_id;
 static int hf_mbus_ita_segment_function_field;
@@ -256,7 +259,7 @@ static int hf_mbus_vif_upgrade_cancel;
 static int hf_mbus_vif_upgrade_block_status;
 
 /* Initialize the subtree pointers */
-#define MBUS_NUM_INDIVIDUAL_ETT                 8
+#define MBUS_NUM_INDIVIDUAL_ETT                 9
 #define MBUS_NUM_MBUS_APP_BLOCK_ETT             10
 #define MBUS_NUM_TOTAL_ETT                      (MBUS_NUM_INDIVIDUAL_ETT + MBUS_NUM_MBUS_APP_BLOCK_ETT)
 
@@ -268,6 +271,7 @@ static int ett_mbus_vife;
 static int ett_mbus_ita_segment;
 static int ett_mbus_ita_sub_function;
 static int ett_mbus_ita_identity;
+static int ett_mbus_tls_channel_request;
 static int ett_mbus_long_frame_app_block[MBUS_NUM_MBUS_APP_BLOCK_ETT];
 
 /* MBus DIF */
@@ -1134,6 +1138,20 @@ static void dissect_mbus_image_transfer(tvbuff_t *tvb, packet_info *pinfo, proto
     }
 }
 
+static void dissect_mbus_tls_channel_request(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree)
+{
+    col_append_sep_str(pinfo->cinfo, COL_INFO, NULL, "TLS Channel Request");
+    tvb_ensure_bytes_exist(tvb, 0, 5);
+    proto_tree *header_tree = proto_tree_add_subtree(tree, tvb, 0, 5, ett_mbus_tls_channel_request,
+                                                   NULL, "TLS Channel Request");
+    proto_tree_add_item(header_tree, hf_mbus_tls_channel_request_content_type, tvb, 0, 1, ENC_BIG_ENDIAN);
+    proto_tree_add_item(header_tree, hf_mbus_tls_channel_request_version, tvb, 1, 2, ENC_BIG_ENDIAN);
+    proto_tree_add_item(header_tree, hf_mbus_tls_channel_request_length, tvb, 3, 2, ENC_BIG_ENDIAN);
+    if (tvb_reported_length_remaining(tvb, 5) > 0) {
+        call_data_dissector(tvb_new_subset_remaining(tvb, 5), pinfo, tree);
+    }
+}
+
 static int dissect_mbus_apl_helper(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, mbus_packet_info_t* mbus_info)
 {
     /* Create the protocol tree */
@@ -1150,8 +1168,7 @@ static int dissect_mbus_apl_helper(tvbuff_t *tvb, packet_info *pinfo, proto_tree
         dissect_mbus_image_transfer(tvb, pinfo, apl_tree);
     }
     else if (is_dtls_channel_request(mbus_info)) {
-        // TLS Channel Request... TODO
-        call_data_dissector(tvb, pinfo, apl_tree);
+        dissect_mbus_tls_channel_request(tvb, pinfo, apl_tree);
     }
     else {
         uint8_t first_dif = tvb_get_uint8(tvb, 0);
@@ -1377,6 +1394,16 @@ void proto_register_mbus_apl(void)
             { "Data", "mbus.apl.compact_frame.data", FT_BYTES, BASE_NONE, NULL,
               0x00, NULL, HFILL } },
 
+        { &hf_mbus_tls_channel_request_content_type,
+            { "Content Type", "mbus.apl.tls_channel_request.content_type", FT_UINT8, BASE_DEC, NULL,
+              0x00, NULL, HFILL } },
+        { &hf_mbus_tls_channel_request_version,
+            { "Version", "mbus.apl.tls_channel_request.version", FT_UINT16, BASE_HEX, NULL,
+              0x00, NULL, HFILL } },
+        { &hf_mbus_tls_channel_request_length,
+            { "Length", "mbus.apl.tls_channel_request.length", FT_UINT16, BASE_DEC, NULL,
+              0x00, NULL, HFILL } },
+
         { &hf_mbus_vif_bytes,
             { "VIF", "mbus.apl.app_block.vif_bytes", FT_BYTES, BASE_NONE, NULL,
                 0x00, NULL, HFILL }},
@@ -1581,6 +1608,7 @@ void proto_register_mbus_apl(void)
     ett[5] = &ett_mbus_ita_segment;
     ett[6] = &ett_mbus_ita_sub_function;
     ett[7] = &ett_mbus_ita_identity;
+    ett[8] = &ett_mbus_tls_channel_request;
 
     size_t j = MBUS_NUM_INDIVIDUAL_ETT;
 
