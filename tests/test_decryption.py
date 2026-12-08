@@ -31,6 +31,7 @@ REPO_DIR = os.path.dirname(TESTS_DIR)
 CAP_MODE9 = os.path.join(DATA_DIR, "wmbus-mode9-aes-gcm.pcapng")   # wM-Bus, DLT 149 (wmbus_module)
 CAP_DTLS_WIRED = os.path.join(DATA_DIR, "mbus-wired-dtls.pcapng")   # wired M-Bus, exported PDU (udpdump)
 CAP_DTLS_WMBUS = os.path.join(DATA_DIR, "wmbus-dtls.pcapng")        # wM-Bus, DLT 149 (wmbus_module)
+CAP_DTLS_TWO_SESSIONS = os.path.join(DATA_DIR, "wmbus-dtls-two-sessions.pcapng")  # wM-Bus, two DTLS sessions, same meter
 DTLS_KEYLOG = os.path.join(DATA_DIR, "dtls-keylog.txt")
 
 # AES-128 key used by the meters in CAP_MODE9 (the well-known test key).
@@ -250,6 +251,67 @@ class TestDtlsWirelessMbus(DtlsTestMixin, DecryptionTestCase):
         self.assertIn("Billing Push", info.get(57, ""))
         self.assertIn("Periodic Push", info.get(58, ""))
         self.assertIn("Event Push", info.get(65, ""))
+
+
+class TestDtlsTwoSessionsSameMeter(DecryptionTestCase):
+    """Two consecutive DTLS sessions between the same meter and other device.
+
+    Both sessions share the conversation endpoints. Without starting a new
+    conversation for the second session, its epoch 0 handshake is treated as a
+    retransmission of the first session and nothing of it is decrypted.
+    """
+    capture = CAP_DTLS_TWO_SESSIONS
+    # ClientHello (twice, before and after the HelloVerifyRequest), ServerHello flight,
+    # client flight with Finished, server Finished.
+    session1_handshake = [17, 21, 40, 57, 58]
+    session2_handshake = [82, 86, 105, 122, 123]
+    session1_app_data = [63, 65, 67, 68, 69, 70, 71, 72, 74, 75, 76, 77, 78, 79, 80]
+    session2_first_app_data = [128, 130, 131, 132, 133, 134, 135, 136, 139]
+
+    def streams(self, frames):
+        flt = "dtls and frame.number in {%s}" % ", ".join(str(f) for f in frames)
+        rows = self.env.run(self.capture, ["frame.number", "dtls.stream"], flt, keylog=DTLS_KEYLOG)
+        return {int(f): int(s.split(",")[0]) for f, s in rows}
+
+    def test_sessions_are_separate_streams(self):
+        s1 = self.streams(self.session1_handshake)
+        s2 = self.streams(self.session2_handshake)
+        self.assertEqual(sorted(s1), self.session1_handshake)
+        self.assertEqual(sorted(s2), self.session2_handshake)
+        self.assertEqual(len(set(s1.values())), 1, "session 1 split over streams: %s" % s1)
+        self.assertEqual(len(set(s2.values())), 1, "session 2 split over streams: %s" % s2)
+        self.assertNotEqual(set(s1.values()), set(s2.values()))
+
+    def test_finished_decrypted_in_both_sessions(self):
+        frames = self.env.frames(self.capture, "dtls.handshake.type == 20", keylog=DTLS_KEYLOG)
+        self.assertEqual(frames, [57, 58, 122, 123])
+
+    def test_first_session_application_data_decrypted(self):
+        frames = self.env.frames(self.capture, 'frame.protocols contains "dtls:mbus_apl"'
+                                 ' and frame.number < 82', keylog=DTLS_KEYLOG)
+        self.assertEqual(frames, self.session1_app_data)
+
+    def test_second_session_application_data_decrypted(self):
+        frames = self.env.frames(self.capture, 'frame.protocols contains "dtls:mbus_apl"'
+                                 ' and frame.number >= 82', keylog=DTLS_KEYLOG)
+        self.assertEqual(frames[:len(self.session2_first_app_data)], self.session2_first_app_data)
+        self.assertGreater(len(frames), 60)
+
+    def test_nothing_left_encrypted(self):
+        rows = self.env.run(self.capture, ["frame.number", "_ws.col.info"],
+                            '_ws.col.info contains "Application Data" or '
+                            '_ws.col.info contains "Encrypted Handshake Message"', keylog=DTLS_KEYLOG)
+        self.assertEqual(rows, [])
+
+    def test_csr_exchange_in_second_session(self):
+        rows = self.env.run(self.capture, ["frame.number", "_ws.col.info"],
+                            "frame.number in {134, 136, 139}", keylog=DTLS_KEYLOG)
+        info = {int(f): i for f, i in rows}
+        self.assertIn("Generate CSR", info.get(134, ""))
+        self.assertIn("Read CSR", info.get(136, ""))
+        self.assertIn("Read CSR Response", info.get(139, ""))
+        # The CSR in the response must be parsed as PKCS#10.
+        self.assertEqual(self.env.frames(self.capture, 'frame.protocols contains "pkcs10"', keylog=DTLS_KEYLOG), [139])
 
 
 def main():
